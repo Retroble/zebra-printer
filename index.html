@@ -1088,10 +1088,18 @@
     zplSaveBtn.addEventListener('click', saveZpl);
 
     // ── Queue from Retroble trade-in (localStorage bridge) ──
+    // Retroble's inventory app (on another site) can't reach this page's
+    // localStorage, so it sends the same payload in the link instead:
+    //   /?autoprint=1#labels=<encodeURIComponent(JSON {template, rows})>
     const QUEUE_KEY = 'RETROBLE_ZEBRA_LABELS';
+    function labelsFromHash() {
+      const m = location.hash.match(/^#labels=(.+)$/);
+      return m ? decodeURIComponent(m[1]) : null;
+    }
     (function loadQueuedLabels() {
       try {
-        const raw = localStorage.getItem(QUEUE_KEY);
+        const fromHash = labelsFromHash();
+        const raw = fromHash || localStorage.getItem(QUEUE_KEY);
         if (!raw) return;
         const payload = JSON.parse(raw);
         const rows = Array.isArray(payload) ? payload : (payload && payload.rows);
@@ -1109,9 +1117,15 @@
         buildLabels(normalized);
         // Only now is the batch safe to consume — if the build throws, the
         // queue survives a reload instead of being silently thrown away.
-        localStorage.removeItem(QUEUE_KEY);
         const params = new URLSearchParams(location.search);
-        if (params.get('autoprint') === '1') {
+        const autoprint = params.get('autoprint') === '1';
+        if (fromHash) {
+          // Drop the labels and autoprint from the address, so a reload doesn't print them again.
+          history.replaceState(null, '', location.pathname);
+        } else {
+          localStorage.removeItem(QUEUE_KEY);
+        }
+        if (autoprint) {
           setTimeout(function () { printViaZpl({ fallbackToBrowser: true }); }, 400);
         }
       } catch (e) {
