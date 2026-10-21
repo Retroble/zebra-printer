@@ -264,6 +264,20 @@
       line-height: 1;
     }
 
+    /* Condition sits between the price and the barcode. Price stays larger. */
+    .label.has-condition {
+      gap: 1px;
+      padding: 2px 4px 1px;
+    }
+    .label.has-condition .price { font-size: 22px; }
+    .label .condition {
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: .15px;
+      white-space: nowrap;
+      line-height: 1;
+    }
+
     .template-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
     .template-pick select { padding: 6px 8px; border-radius: 6px; border: 1px solid #ccc; font: inherit; font-weight: 500; }
 
@@ -380,6 +394,14 @@
         line-height: 1;
       }
 
+      .label .condition {
+        font-size: 7pt;
+        font-weight: 800;
+        line-height: 1;
+      }
+      .label.has-condition .price { font-size: 17pt; }
+      .label.has-condition svg { max-height: 3.2mm; }
+
       .label svg {
         max-width:  27mm;
         max-height: 4.8mm;
@@ -417,7 +439,7 @@
 
       <div class="hint">
         <strong>CSV format</strong> — column headers are case-insensitive.<br/>
-        Required column: <code>price</code>. Any <code>barcode</code> / <code>sku</code> column is ignored.<br/>
+        Required column: <code>price</code>. Optional <code>condition</code> (Near Mint, Moderate Play, Damaged) prints in bold under the price.<br/>
         Example: <code>£5</code> prints barcode <code>21370</code>, <code>£100</code> prints <code>21465</code>.<br/>
         Mapped range: <strong>£5 – £100</strong> in whole pounds. Anything outside it prints <code>20635</code>.
       </div>
@@ -743,6 +765,21 @@
       return /^\d{3,13}$/.test(s) ? s : '';
     }
 
+    // Full words on the sticker. Shorthand from older stock is expanded to the same phrases.
+    function cleanCondition(raw) {
+      const s = String(raw == null ? '' : raw).replace(/[\r\n^~\\]/g, ' ').trim();
+      const key = s.toLowerCase().replace(/[^a-z]/g, '');
+      const known = {
+        nm: 'Near Mint', nearmint: 'Near Mint',
+        mp: 'Moderate Play', moderateplay: 'Moderate Play', moderatelyplayed: 'Moderate Play',
+        dmg: 'Damaged', damaged: 'Damaged',
+        lp: 'Lightly Played', lightlyplayed: 'Lightly Played',
+        hp: 'Heavily Played', heavilyplayed: 'Heavily Played'
+      };
+      if (known[key]) return known[key];
+      return s.length && s.length <= 18 ? s : '';
+    }
+
     // Single cards over £100 all ring up as Hike SKU 127.
     const OVER_100_BARCODE = '127';
 
@@ -829,7 +866,7 @@
       return Math.max(8, Math.min(maxDots, Math.floor(availableWidth / (FONT0_ADVANCE * chars))));
     }
 
-    function zplPriceLabel(priceText, barcode, qr) {
+    function zplPriceLabel(priceText, barcode, qr, condition) {
       if (qr) return zplQrPriceLabel(priceText, barcode, qr);
       const usableWidth = ZPL.widthDots - 2 * ZPL.marginX;
 
@@ -838,16 +875,42 @@
       const module   = code128ModuleCount(barcode) * ZPL.moduleDots <= usableWidth ? ZPL.moduleDots : 1;
       const barWidth = code128ModuleCount(barcode) * module;
       const barX     = Math.max(ZPL.marginX, Math.round((ZPL.widthDots - barWidth) / 2));
-      // An unmapped row prints its raw price string, which can be much longer
-      // than "£99" — shrink it rather than let ^FB clip the field.
-      const priceH   = fitDots(priceText, ZPL.priceH, usableWidth);
+
+      // No condition: the original price-and-barcode layout.
+      if (!condition) {
+        const priceH = fitDots(priceText, ZPL.priceH, usableWidth);
+        return [
+          zplHeader(),
+          '^FO' + ZPL.marginX + ',' + ZPL.priceY + '^A0N,' + priceH + ',' + priceH +
+            '^FB' + usableWidth + ',1,0,C,0^FD' + zplEscape(priceText) + '^FS',
+          '^BY' + module + ',3,' + ZPL.barcodeH,
+          '^FO' + barX + ',' + ZPL.barcodeY + '^BCN,' + ZPL.barcodeH +
+            ',N,N,N,A^FD' + zplEscape(barcode) + '^FS',
+          '^XZ'
+        ].join('\n');
+      }
+
+      // Price is the largest text. Condition is printed twice, one dot apart, so it
+      // reads bold. Barcode stays on the bottom of the 120-dot label.
+      const priceH = fitDots(priceText, 60, usableWidth);
+      const condH  = fitDots(condition, 16, usableWidth);
+      const priceY = 2;
+      const condY  = priceY + priceH + 1;
+      const barH   = 22;
+      const barY   = Math.min(condY + condH + 2, ZPL.heightDots - barH - 4);
+      const condAt = function (x) {
+        return '^FO' + x + ',' + condY + '^A0N,' + condH + ',' + condH +
+          '^FB' + usableWidth + ',1,0,C,0^FD' + zplEscape(condition) + '^FS';
+      };
 
       return [
         zplHeader(),
-        '^FO' + ZPL.marginX + ',' + ZPL.priceY + '^A0N,' + priceH + ',' + priceH +
+        '^FO' + ZPL.marginX + ',' + priceY + '^A0N,' + priceH + ',' + priceH +
           '^FB' + usableWidth + ',1,0,C,0^FD' + zplEscape(priceText) + '^FS',
-        '^BY' + module + ',3,' + ZPL.barcodeH,
-        '^FO' + barX + ',' + ZPL.barcodeY + '^BCN,' + ZPL.barcodeH +
+        condAt(ZPL.marginX),
+        condAt(ZPL.marginX + 1),
+        '^BY' + module + ',3,' + barH,
+        '^FO' + barX + ',' + barY + '^BCN,' + barH +
           ',N,N,N,A^FD' + zplEscape(barcode) + '^FS',
         '^XZ'
       ].join('\n');
@@ -905,7 +968,7 @@
         return zplTextLabel(currentJob.text, currentJob.fontDots, currentJob.qty);
       }
       return currentJob.rows
-        .map(function (r) { return zplPriceLabel(r.priceText, r.barcode, r.qr); })
+        .map(function (r) { return zplPriceLabel(r.priceText, r.barcode, r.qr, r.condition); })
         .join('\n');
     }
 
@@ -1108,7 +1171,12 @@
         // queue sends one; otherwise buildLabels derives it from the price. An optional qr
         // (the card's customer price page) is printed beside the price.
         const normalized = rows.map(function (r) {
-          return { price: String(r.price != null ? r.price : '').trim(), qr: cleanQr(r.qr), barcode: cleanBarcode(r.barcode) };
+          return {
+            price: String(r.price != null ? r.price : '').trim(),
+            qr: cleanQr(r.qr),
+            barcode: cleanBarcode(r.barcode),
+            condition: cleanCondition(r.condition)
+          };
         }).filter(function (r) { return r.price; });
         if (!normalized.length) return;
         if (payload && (payload.template === 'price' || payload.template === 'price-qr')) {
@@ -1146,6 +1214,7 @@
       const pi = headers.indexOf('price');
       const qi = headers.indexOf('qr');   // optional: link for a QR code
       const bi = headers.indexOf('barcode'); // optional: card's own barcode
+      const ci = headers.indexOf('condition'); // optional: Near Mint / Moderate Play / Damaged
       if (pi < 0) return [];
       const rows = [];
       for (let i = 1; i < lines.length; i++) {
@@ -1153,7 +1222,12 @@
           return c.trim().replace(/^"|"$/g, '');
         });
         const price = cols[pi];
-        if (price) rows.push({ price: price, qr: qi >= 0 ? cleanQr(cols[qi]) : '', barcode: bi >= 0 ? cleanBarcode(cols[bi]) : '' });
+        if (price) rows.push({
+          price: price,
+          qr: qi >= 0 ? cleanQr(cols[qi]) : '',
+          barcode: bi >= 0 ? cleanBarcode(cols[bi]) : '',
+          condition: ci >= 0 ? cleanCondition(cols[ci]) : ''
+        });
       }
       return rows;
     }
@@ -1199,8 +1273,9 @@
       const unmapped = [];   // prices with no table entry — get FALLBACK_BARCODE
       const jobRows  = [];   // exactly what the preview shows, handed to ZPL
 
-      rows.forEach(({ price, qr: rowQr, barcode: rowBarcode }) => {
+      rows.forEach(({ price, qr: rowQr, barcode: rowBarcode, condition: rowCondition }) => {
         const qr = labelTemplate === 'price-qr' ? (rowQr || '') : '';
+        const condition = cleanCondition(rowCondition);
         if (labelTemplate === 'price-qr' && !qr) qrMissing += 1;
         const pounds  = parsePrice(price);
         const mapped  = cleanBarcode(rowBarcode) ||
@@ -1214,7 +1289,7 @@
 
         // Label content
         const outer = document.createElement('div');
-        outer.className = 'label' + (qr ? ' has-qr' : '');
+        outer.className = 'label' + (qr ? ' has-qr' : '') + (condition ? ' has-condition' : '');
         let label = outer;
         if (qr) {
           // Preview only — the printer draws the real QR from the ZPL.
@@ -1236,7 +1311,14 @@
           : formatPrice(pounds);
         label.appendChild(priceEl);
 
-        jobRows.push({ priceText: priceEl.textContent, barcode: barcode, qr: qr || '' });
+        if (condition) {
+          const condEl = document.createElement('div');
+          condEl.className = 'condition';
+          condEl.textContent = condition;
+          label.appendChild(condEl);
+        }
+
+        jobRows.push({ priceText: priceEl.textContent, barcode: barcode, qr: qr || '', condition: condition });
 
         if (!mapped) {
           // Fell back — flag the CARD (never the label, which prints as-is)
@@ -1255,7 +1337,7 @@
             displayValue: false,
             margin:       0,
             width:        1,
-            height:       17,   // ~4.5mm, same ratio as the ZPL barcode
+            height:       condition ? 12 : 17,   // shorter once a condition line shares the label
           });
         } catch (e) {
           // Last resort: display the code as text if the format fails
