@@ -278,6 +278,19 @@
       line-height: 1;
     }
 
+    /* Barcode sticker (no price): the card's name over a taller barcode. */
+    .label.barcode-only { gap: 3px; padding: 3px 4px; }
+    .label .card-name {
+      width: 100%;
+      max-height: 2.1em;
+      overflow: hidden;
+      text-align: center;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1.05;
+      overflow-wrap: anywhere;
+    }
+
     .template-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
     .template-pick select { padding: 6px 8px; border-radius: 6px; border: 1px solid #ccc; font: inherit; font-weight: 500; }
 
@@ -411,6 +424,9 @@
       .label .free-text {
         font-size: 9pt;
       }
+
+      .label .card-name { font-size: 7pt; }
+      .label.barcode-only svg { max-height: 7mm; }
 
       .label.has-qr { padding: 0.6mm 0.8mm 0.4mm; gap: 0.8mm; }
       .label.has-qr .qr { width: 9mm; height: 9mm; }
@@ -780,6 +796,11 @@
       return s.length && s.length <= 18 ? s : '';
     }
 
+    // A card's name for a barcode sticker: one line of plain text, cut to what two lines can hold.
+    function cleanName(raw) {
+      return String(raw == null ? '' : raw).replace(/[\r\n^~\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    }
+
     // Single cards over £100 all ring up as Hike SKU 127.
     const OVER_100_BARCODE = '127';
 
@@ -916,6 +937,55 @@
       ].join('\n');
     }
 
+    /*
+     * Barcode sticker with no price: the card's name (one line, or two smaller
+     * ones) over a barcode that takes the rest of the label. With no name the
+     * barcode sits in the middle.
+     */
+    function barcodeLabelLayout(name) {
+      const usableWidth = ZPL.widthDots - 2 * ZPL.marginX;
+      const top = 6, bottom = 8, gap = 6;
+      if (!name) return { text: '', lines: [], size: 0, top: top, barY: 26, barH: 68 };
+      let size = fitDots(name, 30, usableWidth);
+      let lines = [name];
+      if (size < 20) {
+        // Two lines, broken here rather than by the printer: text ^FB can't fit
+        // prints over the last line, so the name is cut to what two lines hold.
+        size = 20;
+        const perLine = Math.floor(usableWidth / (FONT0_ADVANCE * size));
+        const words = name.split(' ');
+        let first = '';
+        while (words.length && (first ? first.length + 1 : 0) + words[0].length <= perLine) {
+          first += (first ? ' ' : '') + words.shift();
+        }
+        let rest = words.join(' ');
+        if (!first) { first = rest.slice(0, perLine); rest = rest.slice(perLine).trim(); }
+        if (rest.length > perLine) rest = rest.slice(0, perLine - 1).trim() + '.';
+        lines = rest ? [first, rest] : [first];
+      }
+      const barY = top + lines.length * size + gap;
+      return { text: lines.join(' '), lines: lines, size: size, top: top, barY: barY, barH: Math.min(68, ZPL.heightDots - bottom - barY) };
+    }
+
+    function zplBarcodeLabel(name, barcode) {
+      const usableWidth = ZPL.widthDots - 2 * ZPL.marginX;
+      const module   = code128ModuleCount(barcode) * ZPL.moduleDots <= usableWidth ? ZPL.moduleDots : 1;
+      const barWidth = code128ModuleCount(barcode) * module;
+      const barX     = Math.max(ZPL.marginX, Math.round((ZPL.widthDots - barWidth) / 2));
+      const at       = barcodeLabelLayout(name);
+      return [
+        zplHeader(),
+        at.lines.length
+          ? '^FO' + ZPL.marginX + ',' + at.top + '^A0N,' + at.size + ',' + at.size +
+            '^FB' + usableWidth + ',' + at.lines.length + ',0,C,0^FD' + at.lines.map(zplEscape).join('\\&') + '^FS'
+          : '',
+        '^BY' + module + ',3,' + at.barH,
+        '^FO' + barX + ',' + at.barY + '^BCN,' + at.barH +
+          ',N,N,N,A^FD' + zplEscape(barcode) + '^FS',
+        '^XZ'
+      ].filter(Boolean).join('\n');
+    }
+
     function zplQrPriceLabel(priceText, barcode, qr) {
       const qrDots  = 29 * ZPL.qrMag;
       const colX    = ZPL.qrX + qrDots + ZPL.qrGap;
@@ -968,7 +1038,9 @@
         return zplTextLabel(currentJob.text, currentJob.fontDots, currentJob.qty);
       }
       return currentJob.rows
-        .map(function (r) { return zplPriceLabel(r.priceText, r.barcode, r.qr, r.condition); })
+        .map(function (r) {
+          return r.barcodeOnly ? zplBarcodeLabel(r.name, r.barcode) : zplPriceLabel(r.priceText, r.barcode, r.qr, r.condition);
+        })
         .join('\n');
     }
 
@@ -1175,9 +1247,11 @@
             price: String(r.price != null ? r.price : '').trim(),
             qr: cleanQr(r.qr),
             barcode: cleanBarcode(r.barcode),
-            condition: cleanCondition(r.condition)
+            condition: cleanCondition(r.condition),
+            name: cleanName(r.name)
           };
-        }).filter(function (r) { return r.price; });
+          // A row with a barcode and no price is a barcode sticker (the card's name over its barcode).
+        }).filter(function (r) { return r.price || r.barcode; });
         if (!normalized.length) return;
         if (payload && (payload.template === 'price' || payload.template === 'price-qr')) {
           setTemplate(payload.template);
@@ -1273,7 +1347,37 @@
       const unmapped = [];   // prices with no table entry — get FALLBACK_BARCODE
       const jobRows  = [];   // exactly what the preview shows, handed to ZPL
 
-      rows.forEach(({ price, qr: rowQr, barcode: rowBarcode, condition: rowCondition }) => {
+      rows.forEach(({ price, qr: rowQr, barcode: rowBarcode, condition: rowCondition, name: rowName }) => {
+        // No price but a barcode of its own: a barcode sticker, whatever template is chosen.
+        if (!String(price == null ? '' : price).trim() && cleanBarcode(rowBarcode)) {
+          const code = cleanBarcode(rowBarcode);
+          const name = cleanName(rowName);
+          const card = document.createElement('div');
+          card.className = 'label-card';
+          const label = document.createElement('div');
+          label.className = 'label barcode-only';
+          if (name) {
+            const nameEl = document.createElement('div');
+            nameEl.className = 'card-name';
+            nameEl.textContent = barcodeLabelLayout(name).text;
+            label.appendChild(nameEl);
+          }
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          label.appendChild(svg);
+          try {
+            JsBarcode(svg, code, { format: 'CODE128', displayValue: false, margin: 0, width: 1, height: name ? 24 : 32 });
+          } catch (e) {
+            svg.remove();
+            const asText = document.createElement('span');
+            asText.style.cssText = 'font-size:7px;font-family:monospace;word-break:break-all;text-align:center;';
+            asText.textContent = code;
+            label.appendChild(asText);
+          }
+          jobRows.push({ barcodeOnly: true, name: name, barcode: code });
+          card.appendChild(label);
+          labelGrid.appendChild(card);
+          return;
+        }
         const qr = labelTemplate === 'price-qr' ? (rowQr || '') : '';
         const condition = cleanCondition(rowCondition);
         if (labelTemplate === 'price-qr' && !qr) qrMissing += 1;
